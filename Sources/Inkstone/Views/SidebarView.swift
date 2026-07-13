@@ -86,10 +86,16 @@ struct SidebarView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
             }
             .menuStyle(.borderlessButton)
-            .frame(width: 24)
+            .menuIndicator(.hidden)
+            .frame(width: 28, height: 28)
+            .contentShape(Rectangle())
+            .help("Workspace Actions")
+            .accessibilityLabel("Workspace Actions")
         }
         .padding(.horizontal, 12)
         .frame(height: 52)

@@ -22,17 +22,16 @@ struct RootView: View {
         }
         .preferredColorScheme(preferences.theme.colorScheme)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                Picker("Layout", selection: $workspace.layout) {
-                    ForEach(EditorLayout.allCases) { layout in
-                        Image(systemName: layout.symbol)
-                            .tag(layout)
-                            .help(layout.title)
+            ToolbarItemGroup(placement: .principal) {
+                ForEach(EditorLayout.allCases) { layout in
+                    Toggle(isOn: layoutBinding(for: layout)) {
+                        Label(layout.title, systemImage: layout.symbol)
                     }
+                    .toggleStyle(.button)
+                    .labelStyle(.iconOnly)
+                    .help(layout.title)
+                    .disabled(workspace.selectedDocument == nil)
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 126)
-                .disabled(workspace.selectedDocument == nil)
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
@@ -72,6 +71,15 @@ struct RootView: View {
         case .light: "sun.max"
         case .dark: "moon"
         }
+    }
+
+    private func layoutBinding(for layout: EditorLayout) -> Binding<Bool> {
+        Binding(
+            get: { workspace.layout == layout },
+            set: { isSelected in
+                if isSelected { workspace.layout = layout }
+            }
+        )
     }
 }
 

@@ -24,7 +24,6 @@ struct InkstoneApp: App {
         }
         .defaultSize(width: 1280, height: 820)
         .windowStyle(.hiddenTitleBar)
-        .windowToolbarStyle(.unifiedCompact)
         .commands {
             InkstoneCommands(workspace: workspace, preferences: preferences)
         }
@@ -87,6 +86,18 @@ struct InkstoneCommands: Commands {
             formatButton("Insert Image", command: .image)
             formatButton("Code Block", command: .codeBlock)
             formatButton("Horizontal Rule", command: .horizontalRule)
+        }
+
+        CommandMenu("Tabs") {
+            ForEach(Array(workspace.openDocuments.indices.prefix(9)), id: \.self) { index in
+                Button("Tab \(index + 1) — \(workspace.openDocuments[index].displayName)") {
+                    workspace.selectDocument(at: index)
+                }
+                .keyboardShortcut(
+                    KeyEquivalent(Character(String(index + 1))),
+                    modifiers: [.command]
+                )
+            }
         }
 
         CommandGroup(after: .toolbar) {

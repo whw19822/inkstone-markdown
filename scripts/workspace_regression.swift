@@ -31,6 +31,20 @@ struct WorkspaceRegression {
             diskContents == original,
             "Document was written without an explicit save"
         )
+
+        let firstDocumentID = document.id
+        workspace.newDocument()
+        let secondDocumentID = workspace.selectedDocument?.id
+        workspace.selectDocument(at: 0)
+        precondition(
+            workspace.selectedDocumentID == firstDocumentID,
+            "Selecting the first tab by index failed"
+        )
+        workspace.selectDocument(at: 1)
+        precondition(
+            workspace.selectedDocumentID == secondDocumentID,
+            "Selecting the second tab by index failed"
+        )
         print("Workspace regression passed")
     }
 }
