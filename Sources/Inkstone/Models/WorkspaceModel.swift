@@ -117,6 +117,11 @@ final class WorkspaceModel: ObservableObject {
         selectedDocumentID = openDocuments[index].id
     }
 
+    func closeSelectedDocument() {
+        guard let selectedDocument else { return }
+        close(selectedDocument)
+    }
+
     func close(_ document: MarkdownDocument) {
         if document.isDirty {
             let alert = NSAlert()

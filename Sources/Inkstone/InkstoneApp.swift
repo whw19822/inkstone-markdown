@@ -52,6 +52,9 @@ struct InkstoneCommands: Commands {
                 .keyboardShortcut("o")
             Button("Open Workspace…") { workspace.chooseWorkspace() }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
+            Divider()
+            Button("Close Tab") { workspace.closeSelectedDocument() }
+                .keyboardShortcut("w")
         }
 
         CommandGroup(replacing: .saveItem) {

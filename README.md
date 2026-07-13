@@ -56,6 +56,7 @@ INKSTONE_SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk ./scrip
 | 打开文档 | `⌘O` |
 | 打开工作区 | `⇧⌘O` |
 | 保存 / 另存为 | `⌘S` / `⇧⌘S` |
+| 关闭当前标签 | `⌘W` |
 | 粗体 / 斜体 / 链接 | `⌘B` / `⌘I` / `⌘K` |
 | 切换到第 1～9 个标签 | `⌘1` … `⌘9` |
 | 编辑 / 分屏 / 阅读 | `⌃⌘1` / `⌃⌘2` / `⌃⌘3` |

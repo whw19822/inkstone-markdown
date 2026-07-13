@@ -45,6 +45,11 @@ struct WorkspaceRegression {
             workspace.selectedDocumentID == secondDocumentID,
             "Selecting the second tab by index failed"
         )
+        workspace.closeSelectedDocument()
+        precondition(
+            workspace.openDocuments.count == 1 && workspace.selectedDocumentID == firstDocumentID,
+            "Closing the selected tab failed"
+        )
         print("Workspace regression passed")
     }
 }
