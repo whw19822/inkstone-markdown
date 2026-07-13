@@ -1,0 +1,36 @@
+import Foundation
+import SwiftUI
+
+@main
+struct WorkspaceRegression {
+    @MainActor
+    static func main() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Inkstone-WorkspaceRegression-(UUID().uuidString)")
+            .appendingPathExtension("md")
+        let original = "# 阅读模式\n\n磁盘原始内容。\n"
+        try original.write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let workspace = WorkspaceModel()
+        workspace.openFromExternalEvent(url)
+
+        guard let document = workspace.selectedDocument else {
+            fatalError("External file was not opened")
+        }
+        precondition(document.url?.standardizedFileURL == url.standardizedFileURL)
+        precondition(workspace.layout == .preview, "External file did not enter Reader mode")
+        precondition(workspace.columnVisibility == .detailOnly, "Sidebar remained visible")
+
+        document.text += "\n这次编辑只能手动保存。\n"
+        try await Task.sleep(for: .milliseconds(900))
+
+        precondition(document.isDirty, "Edited document did not remain dirty")
+        let diskContents = try String(contentsOf: url, encoding: .utf8)
+        precondition(
+            diskContents == original,
+            "Document was written without an explicit save"
+        )
+        print("Workspace regression passed")
+    }
+}
