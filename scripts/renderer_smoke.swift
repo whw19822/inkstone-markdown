@@ -26,7 +26,8 @@ enum RendererSmokeTest {
         """
         let result = MarkdownRenderer.render(source)
         precondition(result.headings.map(\.title) == ["Hello World"])
-        precondition(result.html.contains("<h1 id=\"hello-world\">"))
+        precondition(result.html.contains("<h1 id=\"hello-world\" data-source-location=\"0\">"))
+        precondition(result.html.contains("class=\"scroll-anchor-end\" data-source-location="))
         precondition(result.html.contains("type=\"checkbox\" disabled checked"))
         precondition(result.html.contains("text-align:right"))
         precondition(result.html.contains("<strong>Ready</strong>"))

@@ -126,6 +126,7 @@ struct DocumentWorkspaceView: View {
 
     private var editor: some View {
         MarkdownTextView(
+            documentID: document.id,
             text: Binding(
                 get: { document.text },
                 set: { document.text = $0 }
@@ -135,6 +136,7 @@ struct DocumentWorkspaceView: View {
             lineHeight: preferences.lineHeight,
             spellCheck: preferences.spellCheck,
             showLineNumbers: preferences.showLineNumbers,
+            synchronizedScrolling: preferences.synchronizedScrolling && workspace.layout == .split,
             baseURL: document.directoryURL,
             onMetricsChange: { metrics in
                 if document.cursor != metrics { document.cursor = metrics }
@@ -145,9 +147,11 @@ struct DocumentWorkspaceView: View {
 
     private var preview: some View {
         MarkdownPreview(
+            documentID: document.id,
             markdown: document.text,
             baseURL: document.directoryURL,
-            theme: preferences.theme
+            theme: preferences.theme,
+            synchronizedScrolling: preferences.synchronizedScrolling && workspace.layout == .split
         )
         .background(Color(nsColor: .textBackgroundColor))
     }

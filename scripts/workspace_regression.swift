@@ -6,7 +6,7 @@ struct WorkspaceRegression {
     @MainActor
     static func main() async throws {
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Inkstone-WorkspaceRegression-(UUID().uuidString)")
+            .appendingPathComponent("Inkstone-WorkspaceRegression-\(UUID().uuidString)")
             .appendingPathExtension("md")
         let original = "# 阅读模式\n\n磁盘原始内容。\n"
         try original.write(to: url, atomically: true, encoding: .utf8)

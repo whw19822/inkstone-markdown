@@ -34,20 +34,24 @@ enum MarkdownRenderer {
         let lines = markdown.components(separatedBy: .newlines)
         var html: [String] = []
         var headings: [MarkdownHeading] = []
-        var paragraph: [String] = []
+        var paragraph: [(text: String, sourceLocation: Int)] = []
         var listType: String?
         var inCodeBlock = false
         var codeLanguage = ""
         var codeLines: [String] = []
+        var codeSourceLocation = 0
         var inMathBlock = false
         var mathLines: [String] = []
+        var mathSourceLocation = 0
         var sourceLocation = 0
         var index = 0
         var slugCounts: [String: Int] = [:]
 
         func flushParagraph() {
             guard !paragraph.isEmpty else { return }
-            html.append("<p>\(inline(paragraph.joined(separator: "\n")).replacingOccurrences(of: "\n", with: "<br>"))</p>")
+            let sourceLocation = paragraph[0].sourceLocation
+            let text = paragraph.map(\.text).joined(separator: "\n")
+            html.append("<p data-source-location=\"\(sourceLocation)\">\(inline(text).replacingOccurrences(of: "\n", with: "<br>"))</p>")
             paragraph.removeAll()
         }
 
@@ -68,7 +72,7 @@ enum MarkdownRenderer {
             if inCodeBlock {
                 if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
                     let languageClass = codeLanguage.isEmpty ? "" : " class=\"language-\(escapeAttribute(codeLanguage))\""
-                    html.append("<pre><div class=\"code-label\">\(escapeHTML(codeLanguage))</div><code\(languageClass)>\(escapeHTML(codeLines.joined(separator: "\n")))</code></pre>")
+                    html.append("<pre data-source-location=\"\(codeSourceLocation)\"><div class=\"code-label\">\(escapeHTML(codeLanguage))</div><code\(languageClass)>\(escapeHTML(codeLines.joined(separator: "\n")))</code></pre>")
                     codeLines.removeAll()
                     codeLanguage = ""
                     inCodeBlock = false
@@ -80,7 +84,7 @@ enum MarkdownRenderer {
 
             if inMathBlock {
                 if trimmed == "$$" {
-                    html.append("<div class=\"math-block\">\(escapeHTML(mathLines.joined(separator: "\n")))</div>")
+                    html.append("<div class=\"math-block\" data-source-location=\"\(mathSourceLocation)\">\(escapeHTML(mathLines.joined(separator: "\n")))</div>")
                     mathLines.removeAll()
                     inMathBlock = false
                 } else {
@@ -93,6 +97,7 @@ enum MarkdownRenderer {
                 flushParagraph()
                 closeList()
                 inCodeBlock = true
+                codeSourceLocation = sourceLocation
                 codeLanguage = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
                 continue
             }
@@ -101,6 +106,7 @@ enum MarkdownRenderer {
                 flushParagraph()
                 closeList()
                 inMathBlock = true
+                mathSourceLocation = sourceLocation
                 continue
             }
 
@@ -111,7 +117,7 @@ enum MarkdownRenderer {
                         metadata.append("<div>\(inline(lines[metadataIndex]))</div>")
                     }
                 }
-                html.append("<details class=\"frontmatter\"><summary>Document metadata</summary>\(metadata.joined())</details>")
+                html.append("<details class=\"frontmatter\" data-source-location=\"\(sourceLocation)\"><summary>Document metadata</summary>\(metadata.joined())</details>")
                 for skipped in 1...end {
                     sourceLocation += (lines[skipped] as NSString).length + 1
                 }
@@ -134,14 +140,14 @@ enum MarkdownRenderer {
                 let slug = count == 0 ? baseSlug : "\(baseSlug)-\(count + 1)"
                 let range = NSRange(location: sourceLocation, length: (line as NSString).length)
                 headings.append(MarkdownHeading(id: slug, level: heading.level, title: heading.title, sourceRange: range))
-                html.append("<h\(heading.level) id=\"\(escapeAttribute(slug))\">\(inline(heading.title))<a class=\"anchor\" href=\"#\(escapeAttribute(slug))\">#</a></h\(heading.level)>")
+                html.append("<h\(heading.level) id=\"\(escapeAttribute(slug))\" data-source-location=\"\(sourceLocation)\">\(inline(heading.title))<a class=\"anchor\" href=\"#\(escapeAttribute(slug))\">#</a></h\(heading.level)>")
                 continue
             }
 
             if isHorizontalRule(trimmed) {
                 flushParagraph()
                 closeList()
-                html.append("<hr>")
+                html.append("<hr data-source-location=\"\(sourceLocation)\">")
                 continue
             }
 
@@ -156,7 +162,7 @@ enum MarkdownRenderer {
                     rows.append(tableCells(lines[tableIndex]))
                     tableIndex += 1
                 }
-                var table = "<div class=\"table-wrap\"><table><thead><tr>"
+                var table = "<div class=\"table-wrap\" data-source-location=\"\(sourceLocation)\"><table><thead><tr>"
                 for (cellIndex, cell) in headers.enumerated() {
                     let alignment = alignments.indices.contains(cellIndex) ? alignments[cellIndex] : "left"
                     table += "<th style=\"text-align:\(alignment)\">\(inline(cell))</th>"
@@ -183,7 +189,7 @@ enum MarkdownRenderer {
             if let quote = stripPrefix(line, pattern: #"^\s*>\s?(.*)$"#) {
                 flushParagraph()
                 closeList()
-                html.append("<blockquote><p>\(inline(quote))</p></blockquote>")
+                html.append("<blockquote data-source-location=\"\(sourceLocation)\"><p>\(inline(quote))</p></blockquote>")
                 continue
             }
 
@@ -196,24 +202,25 @@ enum MarkdownRenderer {
                     listType = desiredType
                 }
                 if let checked = item.checked {
-                    html.append("<li class=\"task\"><input type=\"checkbox\" disabled \(checked ? "checked" : "")><span>\(inline(item.text))</span></li>")
+                    html.append("<li class=\"task\" data-source-location=\"\(sourceLocation)\"><input type=\"checkbox\" disabled \(checked ? "checked" : "")><span>\(inline(item.text))</span></li>")
                 } else {
-                    html.append("<li>\(inline(item.text))</li>")
+                    html.append("<li data-source-location=\"\(sourceLocation)\">\(inline(item.text))</li>")
                 }
                 continue
             }
 
-            paragraph.append(trimmed)
+            paragraph.append((trimmed, sourceLocation))
         }
 
         if inCodeBlock {
-            html.append("<pre><code>\(escapeHTML(codeLines.joined(separator: "\n")))</code></pre>")
+            html.append("<pre data-source-location=\"\(codeSourceLocation)\"><code>\(escapeHTML(codeLines.joined(separator: "\n")))</code></pre>")
         }
         if inMathBlock {
-            html.append("<div class=\"math-block\">\(escapeHTML(mathLines.joined(separator: "\n")))</div>")
+            html.append("<div class=\"math-block\" data-source-location=\"\(mathSourceLocation)\">\(escapeHTML(mathLines.joined(separator: "\n")))</div>")
         }
         flushParagraph()
         closeList()
+        html.append("<span class=\"scroll-anchor-end\" data-source-location=\"\((markdown as NSString).length)\"></span>")
         return RenderedMarkdown(html: html.joined(separator: "\n"), headings: headings)
     }
 
@@ -258,6 +265,7 @@ enum MarkdownRenderer {
     .frontmatter { margin:0 0 2em; padding:.8em 1em; color:var(--muted); background:var(--soft); border:1px solid var(--line); border-radius:8px; font:13px/1.55 ui-monospace,monospace; }
     .frontmatter summary { cursor:pointer; font-family:ui-sans-serif,-apple-system,sans-serif; font-weight:600; }
     .math-block { overflow:auto; margin:1.5em 0; padding:1em; text-align:center; background:var(--soft); border-radius:8px; font:italic 1em/1.7 Georgia,serif; white-space:pre-wrap; }
+    .scroll-anchor-end { display:block; height:1px; }
     @media print { :root { --bg:#fff; --text:#111; --line:#ddd; --soft:#f7f7f7; --code:#f7f7f7; } main { width:auto; padding:0; } }
     """
 

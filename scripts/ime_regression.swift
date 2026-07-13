@@ -12,6 +12,7 @@ struct IMERegression {
         let box = TextBox()
         var metrics = CursorMetrics.empty
         let editor = MarkdownTextView(
+            documentID: UUID(),
             text: Binding(
                 get: { box.value },
                 set: { box.value = $0 }
@@ -21,6 +22,7 @@ struct IMERegression {
             lineHeight: 1.55,
             spellCheck: false,
             showLineNumbers: false,
+            synchronizedScrolling: false,
             baseURL: nil,
             onMetricsChange: { metrics = $0 }
         )

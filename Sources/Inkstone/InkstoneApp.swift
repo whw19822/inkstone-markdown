@@ -26,7 +26,7 @@ struct InkstoneApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
         .commands {
-            InkstoneCommands(workspace: workspace)
+            InkstoneCommands(workspace: workspace, preferences: preferences)
         }
 
         Settings {
@@ -39,6 +39,7 @@ struct InkstoneApp: App {
 
 struct InkstoneCommands: Commands {
     @ObservedObject var workspace: WorkspaceModel
+    @ObservedObject var preferences: EditorPreferences
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -97,6 +98,7 @@ struct InkstoneCommands: Commands {
             Button("Reader") { workspace.layout = .preview }
                 .keyboardShortcut("3", modifiers: [.command, .control])
             Divider()
+            Toggle("Synchronized Scrolling", isOn: $preferences.synchronizedScrolling)
             Toggle("Outline", isOn: $workspace.showsOutline)
                 .keyboardShortcut("l", modifiers: [.command, .option])
             Button("Toggle Sidebar") { workspace.toggleSidebar() }

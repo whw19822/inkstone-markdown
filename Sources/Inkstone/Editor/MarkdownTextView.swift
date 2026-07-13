@@ -26,12 +26,14 @@ extension Notification.Name {
 }
 
 struct MarkdownTextView: NSViewRepresentable {
+    let documentID: UUID
     @Binding var text: String
     let fontSize: CGFloat
     let typeface: EditorTypeface
     let lineHeight: CGFloat
     let spellCheck: Bool
     let showLineNumbers: Bool
+    let synchronizedScrolling: Bool
     let baseURL: URL?
     let onMetricsChange: (CursorMetrics) -> Void
 
@@ -70,6 +72,8 @@ struct MarkdownTextView: NSViewRepresentable {
         textView.string = text
         scrollView.documentView = textView
         context.coordinator.textView = textView
+        context.coordinator.scrollView = scrollView
+        context.coordinator.observeScrolling(in: scrollView)
 
         let ruler = LineNumberRulerView(textView: textView)
         scrollView.verticalRulerView = ruler
@@ -84,27 +88,37 @@ struct MarkdownTextView: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        context.coordinator.parent = self
+        context.coordinator.updateParent(self)
         guard let textView = scrollView.documentView as? EditorTextView else { return }
         context.coordinator.replaceTextFromModelIfNeeded(text)
         textView.isContinuousSpellCheckingEnabled = spellCheck
         scrollView.hasVerticalRuler = showLineNumbers
         scrollView.rulersVisible = showLineNumbers
         context.coordinator.updateConfiguration()
+        if synchronizedScrolling {
+            context.coordinator.scheduleScrollPositionPublish()
+        }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: MarkdownTextView
         weak var textView: EditorTextView?
+        weak var scrollView: NSScrollView?
         weak var ruler: LineNumberRulerView?
         private var formatObserver: NSObjectProtocol?
-        private var scrollObserver: NSObjectProtocol?
+        private var headingObserver: NSObjectProtocol?
+        private var previewScrollObserver: NSObjectProtocol?
+        private var boundsObserver: NSObjectProtocol?
         private var modelSyncWorkItem: DispatchWorkItem?
         private var metricsWorkItem: DispatchWorkItem?
         private var highlightWorkItem: DispatchWorkItem?
+        private var scrollPublishWorkItem: DispatchWorkItem?
+        private var syncedScrollReleaseWorkItem: DispatchWorkItem?
         private var isReplacingTextFromModel = false
+        private var isApplyingSyncedScroll = false
         private var lastConfiguration: Configuration?
         private var lastMetrics: CursorMetrics?
+        private var lastPublishedSourceLocation: Int?
 
         private struct Configuration: Equatable {
             let fontSize: CGFloat
@@ -124,7 +138,7 @@ struct MarkdownTextView: NSViewRepresentable {
                 guard let command = notification.object as? MarkdownFormatCommand else { return }
                 self?.apply(command)
             }
-            scrollObserver = NotificationCenter.default.addObserver(
+            headingObserver = NotificationCenter.default.addObserver(
                 forName: .previewScrollToHeading,
                 object: nil,
                 queue: .main
@@ -132,14 +146,63 @@ struct MarkdownTextView: NSViewRepresentable {
                 guard let range = notification.userInfo?["range"] as? NSRange else { return }
                 self?.scrollTo(range: range)
             }
+            previewScrollObserver = NotificationCenter.default.addObserver(
+                forName: .previewScrollPositionDidChange,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let self,
+                      self.parent.synchronizedScrolling,
+                      let location = MarkdownScrollSync.sourceLocation(
+                        from: notification,
+                        documentID: self.parent.documentID
+                      ) else { return }
+                self.scrollToSourceLocation(location)
+            }
         }
 
         deinit {
             modelSyncWorkItem?.cancel()
             metricsWorkItem?.cancel()
             highlightWorkItem?.cancel()
+            scrollPublishWorkItem?.cancel()
+            syncedScrollReleaseWorkItem?.cancel()
             if let formatObserver { NotificationCenter.default.removeObserver(formatObserver) }
-            if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
+            if let headingObserver { NotificationCenter.default.removeObserver(headingObserver) }
+            if let previewScrollObserver { NotificationCenter.default.removeObserver(previewScrollObserver) }
+            if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
+        }
+
+        func updateParent(_ parent: MarkdownTextView) {
+            if self.parent.documentID != parent.documentID {
+                lastPublishedSourceLocation = nil
+            }
+            self.parent = parent
+            if !parent.synchronizedScrolling {
+                scrollPublishWorkItem?.cancel()
+                syncedScrollReleaseWorkItem?.cancel()
+                isApplyingSyncedScroll = false
+            }
+        }
+
+        func observeScrolling(in scrollView: NSScrollView) {
+            if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
+            scrollView.contentView.postsBoundsChangedNotifications = true
+            boundsObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: scrollView.contentView,
+                queue: .main
+            ) { [weak self] _ in
+                self?.scheduleScrollPositionPublish()
+            }
+        }
+
+        func scheduleScrollPositionPublish() {
+            guard parent.synchronizedScrolling, !isApplyingSyncedScroll else { return }
+            scrollPublishWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self] in self?.publishScrollPositionNow() }
+            scrollPublishWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.035, execute: item)
         }
 
         func textDidChange(_ notification: Notification) {
@@ -277,6 +340,78 @@ struct MarkdownTextView: NSViewRepresentable {
             guard metrics != lastMetrics else { return }
             lastMetrics = metrics
             parent.onMetricsChange(metrics)
+        }
+
+        private func publishScrollPositionNow() {
+            guard parent.synchronizedScrolling,
+                  !isApplyingSyncedScroll,
+                  let textView,
+                  let scrollView,
+                  let layoutManager = textView.layoutManager,
+                  let textContainer = textView.textContainer else { return }
+
+            let textLength = (textView.string as NSString).length
+            let bounds = scrollView.contentView.bounds
+            let guideOffset = min(80, bounds.height * 0.18)
+            let point = NSPoint(
+                x: 0,
+                y: max(0, bounds.minY - textView.textContainerOrigin.y + guideOffset)
+            )
+            let sourceLocation: Int
+            if textLength == 0 || layoutManager.numberOfGlyphs == 0 {
+                sourceLocation = 0
+            } else {
+                let glyphIndex = min(
+                    layoutManager.glyphIndex(for: point, in: textContainer),
+                    layoutManager.numberOfGlyphs - 1
+                )
+                sourceLocation = min(layoutManager.characterIndexForGlyph(at: glyphIndex), textLength)
+            }
+            guard sourceLocation != lastPublishedSourceLocation else { return }
+            lastPublishedSourceLocation = sourceLocation
+            NotificationCenter.default.post(
+                name: .editorScrollPositionDidChange,
+                object: nil,
+                userInfo: MarkdownScrollSync.userInfo(
+                    documentID: parent.documentID,
+                    sourceLocation: sourceLocation
+                )
+            )
+        }
+
+        private func scrollToSourceLocation(_ sourceLocation: Int) {
+            guard parent.synchronizedScrolling,
+                  let textView,
+                  let scrollView,
+                  let layoutManager = textView.layoutManager,
+                  let textContainer = textView.textContainer else { return }
+
+            let textLength = (textView.string as NSString).length
+            guard textLength > 0, layoutManager.numberOfGlyphs > 0 else { return }
+            let characterLocation = min(max(sourceLocation, 0), textLength - 1)
+            let glyphRange = layoutManager.glyphRange(
+                forCharacterRange: NSRange(location: characterLocation, length: 1),
+                actualCharacterRange: nil
+            )
+            let glyphRect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+            let clipView = scrollView.contentView
+            let guideOffset = min(80, clipView.bounds.height * 0.18)
+            let maximumY = max(0, textView.bounds.height - clipView.bounds.height)
+            let targetY = min(
+                max(0, glyphRect.minY + textView.textContainerOrigin.y - guideOffset),
+                maximumY
+            )
+            guard abs(clipView.bounds.minY - targetY) > 0.75 else { return }
+
+            isApplyingSyncedScroll = true
+            syncedScrollReleaseWorkItem?.cancel()
+            clipView.scroll(to: NSPoint(x: clipView.bounds.minX, y: targetY))
+            scrollView.reflectScrolledClipView(clipView)
+            let release = DispatchWorkItem { [weak self] in
+                self?.isApplyingSyncedScroll = false
+            }
+            syncedScrollReleaseWorkItem = release
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: release)
         }
 
         private func apply(_ command: MarkdownFormatCommand) {
