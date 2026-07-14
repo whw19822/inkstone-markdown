@@ -13,7 +13,7 @@ struct InkstoneApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        Window("Inkstone", id: "main") {
             RootView()
                 .environmentObject(workspace)
                 .environmentObject(preferences)

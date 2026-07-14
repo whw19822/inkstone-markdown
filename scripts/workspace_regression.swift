@@ -22,6 +22,13 @@ struct WorkspaceRegression {
         precondition(workspace.layout == .preview, "External file did not enter Reader mode")
         precondition(workspace.columnVisibility == .detailOnly, "Sidebar remained visible")
 
+        let firstDocumentID = document.id
+        workspace.openFromExternalEvent(url)
+        precondition(
+            workspace.openDocuments.count == 1 && workspace.selectedDocumentID == firstDocumentID,
+            "Opening the same external file twice created a duplicate document"
+        )
+
         document.text += "\n这次编辑只能手动保存。\n"
         try await Task.sleep(for: .milliseconds(900))
 
@@ -32,7 +39,6 @@ struct WorkspaceRegression {
             "Document was written without an explicit save"
         )
 
-        let firstDocumentID = document.id
         workspace.newDocument()
         let secondDocumentID = workspace.selectedDocument?.id
         workspace.selectDocument(at: 0)
