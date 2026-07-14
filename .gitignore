@@ -3,5 +3,6 @@
 .vscode/
 DerivedData/
 build/
+dist/
 *.xcodeproj/xcuserdata/
 *.xcuserstate

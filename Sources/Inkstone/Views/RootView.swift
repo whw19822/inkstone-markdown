@@ -4,6 +4,17 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject private var workspace: WorkspaceModel
     @EnvironmentObject private var preferences: EditorPreferences
+    @State private var knownDocumentIDs: Set<UUID> = []
+    @State private var columnVisibilityBeforeReader: NavigationSplitViewVisibility?
+
+    private var isReading: Bool {
+        workspace.selectedDocument != nil && workspace.layout == .preview
+    }
+
+    private var selectedDocumentHasHeadings: Bool {
+        guard let document = workspace.selectedDocument else { return false }
+        return !MarkdownRenderer.outline(document.text).isEmpty
+    }
 
     var body: some View {
         NavigationSplitView(columnVisibility: $workspace.columnVisibility) {
@@ -23,24 +34,50 @@ struct RootView: View {
         .preferredColorScheme(preferences.theme.colorScheme)
         .toolbar {
             ToolbarItemGroup(placement: .principal) {
-                ForEach(EditorLayout.allCases) { layout in
-                    Toggle(isOn: layoutBinding(for: layout)) {
-                        Label(layout.title, systemImage: layout.symbol)
+                if isReading {
+                    Label("Reader", systemImage: EditorLayout.preview.symbol)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Reader mode")
+                } else {
+                    ForEach(EditorLayout.allCases) { layout in
+                        Toggle(isOn: layoutBinding(for: layout)) {
+                            Label(layout.title, systemImage: layout.symbol)
+                        }
+                        .toggleStyle(.button)
+                        .labelStyle(.iconOnly)
+                        .help(layout.title)
+                        .disabled(workspace.selectedDocument == nil)
                     }
-                    .toggleStyle(.button)
-                    .labelStyle(.iconOnly)
-                    .help(layout.title)
-                    .disabled(workspace.selectedDocument == nil)
                 }
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    workspace.showsOutline.toggle()
-                } label: {
-                    Label("Outline", systemImage: "list.bullet.indent")
+                if isReading {
+                    if selectedDocumentHasHeadings {
+                        Toggle(isOn: $preferences.readerShowsOutline) {
+                            Label("Outline", systemImage: "list.bullet.indent")
+                        }
+                        .toggleStyle(.button)
+                        .labelStyle(.iconOnly)
+                        .help(preferences.readerShowsOutline ? "Hide Reader Outline" : "Show Reader Outline")
+                    }
+
+                    Button {
+                        workspace.layout = .editor
+                    } label: {
+                        Label("Edit", systemImage: EditorLayout.editor.symbol)
+                    }
+                    .labelStyle(.titleAndIcon)
+                    .help("Return to Editor (⌃⌘1)")
+                } else {
+                    Button {
+                        workspace.showsOutline.toggle()
+                    } label: {
+                        Label("Outline", systemImage: "list.bullet.indent")
+                    }
+                    .help(selectedDocumentHasHeadings ? "Toggle Outline (⌥⌘L)" : "Add a heading to use the outline")
+                    .disabled(workspace.selectedDocument == nil || !selectedDocumentHasHeadings)
                 }
-                .help("Toggle Outline (⌥⌘L)")
-                .disabled(workspace.selectedDocument == nil)
 
                 Menu {
                     Picker("Appearance", selection: $preferences.theme) {
@@ -55,8 +92,51 @@ struct RootView: View {
                 }
             }
         }
+        .onAppear {
+            // Documents restored with the previous session keep that session's
+            // layout. Only documents opened after launch use the preferred default.
+            knownDocumentIDs = Set(workspace.openDocuments.map(\.id))
+            if isReading {
+                columnVisibilityBeforeReader = workspace.columnVisibility
+                applyReaderSidebarPreference()
+            }
+        }
+        .onChange(of: workspace.selectedDocumentID) { _, selectedDocumentID in
+            guard let selectedDocumentID else {
+                // Closing the final Reader tab should not strand the welcome
+                // screen inside focus-mode navigation state.
+                if workspace.layout == .preview {
+                    workspace.layout = .editor
+                }
+                return
+            }
+            guard !knownDocumentIDs.contains(selectedDocumentID) else { return }
+            knownDocumentIDs.insert(selectedDocumentID)
+            workspace.layout = preferences.defaultDocumentLayout
+        }
+        .onChange(of: workspace.layout) { oldLayout, newLayout in
+            if newLayout == .preview, oldLayout != .preview {
+                columnVisibilityBeforeReader = workspace.columnVisibility
+                applyReaderSidebarPreference()
+            } else if oldLayout == .preview, newLayout != .preview {
+                if let columnVisibilityBeforeReader {
+                    workspace.columnVisibility = columnVisibilityBeforeReader
+                }
+                columnVisibilityBeforeReader = nil
+            }
+        }
+        .onChange(of: preferences.readerChrome) { _, _ in
+            if isReading {
+                applyReaderSidebarPreference()
+            }
+        }
         .alert("Inkstone", isPresented: Binding(
-            get: { workspace.errorMessage != nil },
+            // A selected document conflict has richer, actionable recovery UI
+            // inside the document instead of a second generic error alert.
+            get: {
+                workspace.errorMessage != nil
+                    && workspace.selectedDocument?.hasExternalConflict != true
+            },
             set: { if !$0 { workspace.errorMessage = nil } }
         )) {
             Button("OK") { workspace.errorMessage = nil }
@@ -81,6 +161,10 @@ struct RootView: View {
             }
         )
     }
+
+    private func applyReaderSidebarPreference() {
+        workspace.columnVisibility = preferences.readerChrome.showsSidebar ? .all : .detailOnly
+    }
 }
 
 struct DocumentWorkspaceView: View {
@@ -90,28 +174,61 @@ struct DocumentWorkspaceView: View {
 
     private var headings: [MarkdownHeading] { MarkdownRenderer.outline(document.text) }
 
+    private var isReading: Bool { workspace.layout == .preview }
+
+    private var showsDocumentTabs: Bool {
+        !isReading || preferences.readerChrome.showsDocumentTabs
+    }
+
+    private var showsOutline: Bool {
+        guard !headings.isEmpty else { return false }
+        return isReading ? preferences.readerChrome.showsOutline : workspace.showsOutline
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            DocumentTabsView()
-            Divider()
+            if document.hasExternalConflict {
+                ExternalConflictBanner(document: document)
+                Divider()
+            }
+            if showsDocumentTabs {
+                DocumentTabsView()
+                Divider()
+            }
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    FormattingBar(document: document)
-                    Divider()
+                    if !isReading {
+                        FormattingBar(document: document)
+                        Divider()
+                    }
                     editorContent
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    Divider()
-                    StatusBar(document: document)
+                    if !isReading {
+                        Divider()
+                        StatusBar(document: document)
+                    }
                 }
                 .frame(minWidth: 410)
                 .layoutPriority(1)
 
-                if workspace.showsOutline {
+                if showsOutline {
                     Divider()
                     OutlinePanel(headings: headings)
                         .frame(minWidth: 176, idealWidth: 214, maxWidth: 260)
                 }
             }
+        }
+        .onAppear(perform: clearRedundantConflictError)
+        .onChange(of: document.hasExternalConflict) { _, hasExternalConflict in
+            if hasExternalConflict {
+                clearRedundantConflictError()
+            }
+        }
+    }
+
+    private func clearRedundantConflictError() {
+        if document.hasExternalConflict {
+            workspace.errorMessage = nil
         }
     }
 
@@ -165,8 +282,92 @@ struct DocumentWorkspaceView: View {
     }
 }
 
+private struct ExternalConflictBanner: View {
+    @EnvironmentObject private var workspace: WorkspaceModel
+    @ObservedObject var document: MarkdownDocument
+    @State private var showsReloadConfirmation = false
+    @State private var showsReplaceConfirmation = false
+
+    private var wasDeleted: Bool {
+        document.externalChangeState == .deletedExternally
+    }
+
+    private var title: String {
+        wasDeleted ? "File deleted outside Inkstone" : "File changed outside Inkstone"
+    }
+
+    private var explanation: String {
+        if wasDeleted {
+            return "Your text is safe in Inkstone. Autosave is paused until you save a copy or recreate the file."
+        }
+        return "Your Inkstone text and the file on disk are different. Autosave is paused so neither version is overwritten."
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text(explanation)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 8)
+
+            Button("Save a Copy…") {
+                workspace.saveSelectedAs()
+            }
+            .help("Keep your Inkstone text in a different file without changing the disk version")
+
+            Button("Reload Disk…") {
+                showsReloadConfirmation = true
+            }
+            .disabled(wasDeleted)
+            .help(wasDeleted ? "The original file no longer exists" : "Discard your Inkstone changes and use the disk version")
+
+            Button("Replace Disk…", role: .destructive) {
+                showsReplaceConfirmation = true
+            }
+            .help(wasDeleted ? "Recreate the deleted file from your Inkstone text" : "Overwrite the disk version with your Inkstone text")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color.orange.opacity(0.09))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("External file conflict for \(document.displayName)")
+        .alert("Discard your Inkstone changes?", isPresented: $showsReloadConfirmation) {
+            Button("Cancel", role: .cancel) {}
+            Button("Reload from Disk", role: .destructive) {
+                _ = workspace.reloadFromDisk(document)
+            }
+        } message: {
+            Text("Reloading \(document.displayName) replaces the text in Inkstone with the version currently on disk. Your unsaved Inkstone changes will be permanently discarded.")
+        }
+        .alert("Replace the file on disk?", isPresented: $showsReplaceConfirmation) {
+            Button("Cancel", role: .cancel) {}
+            Button("Replace Disk", role: .destructive) {
+                _ = workspace.overwriteExternalChanges(withLocalVersionOf: document)
+            }
+        } message: {
+            if wasDeleted {
+                Text("Replacing \(document.displayName) recreates the deleted file at its original location using the text currently in Inkstone.")
+            } else {
+                Text("Replacing \(document.displayName) writes the text currently in Inkstone over the externally changed file. The current disk version will be permanently lost.")
+            }
+        }
+    }
+}
+
 struct DocumentTabsView: View {
     @EnvironmentObject private var workspace: WorkspaceModel
+    @FocusState private var isNewDocumentFocused: Bool
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -184,16 +385,31 @@ struct DocumentTabsView: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 11, weight: .medium))
-                        .frame(width: 30, height: 32)
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
+                .focused($isNewDocumentFocused)
                 .help("New Document")
+                .accessibilityLabel("New document")
+                .accessibilityHint(workspace.rootURL == nil
+                    ? "Creates a recoverable untitled document"
+                    : "Creates a Markdown file in the current workspace")
+                .overlay {
+                    if isNewDocumentFocused {
+                        RoundedRectangle(cornerRadius: 5)
+                            .stroke(Color.accentColor, lineWidth: 2)
+                            .padding(3)
+                            .allowsHitTesting(false)
+                    }
+                }
                 Color.clear.frame(width: 8)
             }
         }
-        .frame(height: 34)
+        .frame(height: 36)
         .background(.bar)
+        .accessibilityLabel("Open document tabs")
     }
 }
 
@@ -202,41 +418,83 @@ private struct DocumentTab: View {
     let isSelected: Bool
     let select: () -> Void
     let close: () -> Void
-    @State private var isHovering = false
+    @FocusState private var isSelectionFocused: Bool
+    @FocusState private var isCloseFocused: Bool
+
+    private var tabAccessibilityValue: String {
+        [isSelected ? "Selected" : "Not selected", document.isDirty ? "Unsaved changes" : "Saved"]
+            .joined(separator: ", ")
+    }
 
     var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "doc.text")
-                .font(.system(size: 11))
-                .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-            Text(document.displayName)
-                .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
-                .lineLimit(1)
-            if document.isDirty && !isHovering {
-                Circle()
-                    .fill(Color.secondary)
-                    .frame(width: 6, height: 6)
-            } else {
-                Button(action: close) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
-                        .frame(width: 14, height: 14)
-                        .contentShape(Rectangle())
+        HStack(spacing: 0) {
+            Button(action: select) {
+                HStack(spacing: 7) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 11))
+                        .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                        .accessibilityHidden(true)
+
+                    Text(document.displayName)
+                        .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
+                        .lineLimit(1)
+
+                    if document.isDirty {
+                        Circle()
+                            .fill(Color.secondary)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                    }
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .padding(.leading, 11)
+                .padding(.trailing, 7)
+                .frame(minHeight: 34)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focused($isSelectionFocused)
+            .accessibilityLabel(document.displayName)
+            .accessibilityValue(tabAccessibilityValue)
+            .accessibilityHint("Switch to this document tab")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .overlay {
+                if isSelectionFocused {
+                    RoundedRectangle(cornerRadius: 5)
+                        .stroke(Color.accentColor, lineWidth: 2)
+                        .padding(2)
+                        .allowsHitTesting(false)
+                }
+            }
+
+            Button(action: close) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .focused($isCloseFocused)
+            .help(document.isDirty ? "Close and review unsaved changes" : "Close \(document.displayName)")
+            .accessibilityLabel("Close \(document.displayName)")
+            .accessibilityHint(document.isDirty
+                ? "Closes this tab after asking whether to save its changes"
+                : "Closes this document tab")
+            .overlay {
+                if isCloseFocused {
+                    RoundedRectangle(cornerRadius: 5)
+                        .stroke(Color.accentColor, lineWidth: 2)
+                        .padding(2)
+                        .allowsHitTesting(false)
+                }
             }
         }
-        .padding(.horizontal, 11)
-        .frame(height: 33)
+        .frame(height: 35)
         .background(isSelected ? Color(nsColor: .textBackgroundColor) : Color.clear)
         .overlay(alignment: .bottom) {
             if isSelected { Rectangle().fill(Color.accentColor).frame(height: 1.5) }
         }
         .overlay(alignment: .trailing) { Divider() }
-        .contentShape(Rectangle())
-        .onTapGesture(perform: select)
-        .onHover { isHovering = $0 }
         .contextMenu {
             Button("Close", action: close)
             if let url = document.url {
@@ -273,11 +531,14 @@ struct StatusBar: View {
                 cursorLabel
             }
         }
-        .font(.system(size: 10.5))
+        .font(.system(size: 11.5))
         .foregroundStyle(.secondary)
         .padding(.horizontal, 12)
-        .frame(height: 25)
+        .frame(height: 30)
         .background(.bar)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Document status")
+        .accessibilityValue(statusAccessibilityValue)
     }
 
     @ViewBuilder
@@ -288,14 +549,28 @@ struct StatusBar: View {
     }
 
     private var cursorLabel: some View {
-        Text("Ln \(document.cursor.line), Col \(document.cursor.column)")
+        Text("Line \(document.cursor.line), Column \(document.cursor.column)")
             .fixedSize()
+    }
+
+    private var statusAccessibilityValue: String {
+        var parts = [
+            document.displayName,
+            document.isDirty ? "Unsaved changes" : "Saved",
+            "\(document.cursor.words) words",
+            "\(document.cursor.characters) characters"
+        ]
+        if document.cursor.selectionLength > 0 {
+            parts.append("\(document.cursor.selectionLength) selected")
+        }
+        parts.append("Line \(document.cursor.line), column \(document.cursor.column)")
+        return parts.joined(separator: ", ")
     }
 
     private func locationLabel(fullPath: Bool) -> some View {
         Label(
             fullPath ? (document.url?.path(percentEncoded: false) ?? "Unsaved document") : document.displayName,
-            systemImage: document.url == nil ? "icloud.slash" : "folder"
+            systemImage: document.url == nil ? "doc.badge.plus" : "folder"
         )
         .lineLimit(1)
         .truncationMode(.middle)

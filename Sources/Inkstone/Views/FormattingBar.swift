@@ -1,8 +1,10 @@
+import Accessibility
 import SwiftUI
 
 struct FormattingBar: View {
     @EnvironmentObject private var workspace: WorkspaceModel
     @ObservedObject var document: MarkdownDocument
+    @FocusState private var isSaveFocused: Bool
 
     var body: some View {
         HStack(spacing: 6) {
@@ -31,31 +33,54 @@ struct FormattingBar: View {
 
             Divider().frame(height: 17)
 
-            if document.isDirty {
-                Circle()
-                    .fill(Color.secondary)
-                    .frame(width: 6, height: 6)
-                    .frame(width: 18, height: 24)
-                    .help("Edited")
-            } else {
-                Image(systemName: "checkmark.circle")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 18, height: 24)
-                    .help("Saved")
+            ZStack {
+                if document.isDirty {
+                    Circle()
+                        .fill(Color.secondary)
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: "checkmark.circle")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
             }
+            .frame(width: 30, height: 30)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Document status")
+            .accessibilityValue(document.isDirty ? "Unsaved changes" : "Saved")
+            .help(document.isDirty ? "Unsaved changes" : "Saved")
+
             Button {
                 workspace.saveSelected()
             } label: {
                 Image(systemName: "square.and.arrow.down")
-                    .frame(width: 24, height: 24)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(isSaveFocused ? Color.primary.opacity(0.08) : .clear)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(isSaveFocused ? Color.accentColor : .clear, lineWidth: 1.5)
+                    )
             }
             .buttonStyle(.plain)
+            .focused($isSaveFocused)
+            .accessibilityLabel("Save document")
+            .accessibilityHint(document.url == nil ? "Choose a location and save this document" : "Save changes to disk")
             .help("Save (⌘S)")
         }
         .padding(.trailing, 7)
-        .frame(height: 34)
+        .frame(height: 38)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.72))
+        .onChange(of: document.isDirty) { _, isDirty in
+            AccessibilityNotification.Announcement(
+                isDirty ? "Unsaved changes in \(document.displayName)" : "\(document.displayName) saved"
+            ).post()
+        }
     }
 
     private var barDivider: some View {
@@ -68,6 +93,9 @@ private struct FormatButton: View {
     var symbol: String?
     var text: String?
     let command: MarkdownFormatCommand
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var isFocused: Bool
+    @State private var isHovering = false
 
     init(title: String, symbol: String, command: MarkdownFormatCommand) {
         self.title = title
@@ -89,12 +117,30 @@ private struct FormatButton: View {
                 if let symbol { Image(systemName: symbol) }
                 else { Text(text ?? "") }
             }
-            .font(.system(size: 11.5, weight: .medium))
-            .frame(width: 25, height: 24)
+            .font(.system(size: 12.5, weight: .medium))
+            .frame(width: 30, height: 30)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(isHovering || isFocused ? Color.primary.opacity(0.08) : .clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(isFocused ? Color.accentColor : .clear, lineWidth: 1.5)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
+        .focused($isFocused)
+        .accessibilityLabel(title)
+        .accessibilityHint("Apply \(title.lowercased()) formatting")
         .help(title)
+        .onHover { hovering in
+            if reduceMotion {
+                isHovering = hovering
+            } else {
+                withAnimation(.easeOut(duration: 0.12)) { isHovering = hovering }
+            }
+        }
     }
 }
