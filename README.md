@@ -18,7 +18,7 @@ Inkstone 是一个使用 SwiftUI、AppKit 和 WebKit 编写的原生 macOS Markd
 - 系统、浅色和深色外观；编辑字体、字号和行距设置
 - 带完整样式的离线 HTML 与 PDF 导出
 - 图片插入时自动复制到文档旁的 `assets/` 目录
-- 零第三方依赖，预览和本地图片均可离线工作
+- 使用 Swift Markdown（cmark-gfm）解析；预览和本地图片均可离线工作
 
 ## 运行
 
