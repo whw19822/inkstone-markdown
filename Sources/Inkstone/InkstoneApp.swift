@@ -9,11 +9,7 @@ struct InkstoneApp: App {
     init() {
         let preferences = EditorPreferences()
         _preferences = StateObject(wrappedValue: preferences)
-        _workspace = StateObject(wrappedValue: WorkspaceModel(
-            preferences: preferences,
-            documentSafety: nil,
-            restoresState: true
-        ))
+        _workspace = StateObject(wrappedValue: WorkspaceModel())
     }
 
     var body: some Scene {
@@ -56,9 +52,6 @@ struct InkstoneCommands: Commands {
                 .keyboardShortcut("o")
             Button("Open Workspace…") { workspace.chooseWorkspace() }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
-            Button("Quick Open…") { workspace.presentQuickOpen() }
-                .keyboardShortcut("p")
-                .disabled(workspace.rootURL == nil)
             Divider()
             Button("Close Tab") { workspace.closeSelectedDocument() }
                 .keyboardShortcut("w")
