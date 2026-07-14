@@ -8,21 +8,44 @@ struct WorkspaceRegression {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("Inkstone-WorkspaceRegression-\(UUID().uuidString)")
             .appendingPathExtension("md")
-        let original = "# 阅读模式\n\n磁盘原始内容。\n"
+        let original = "# External file\n\nOriginal disk contents.\n"
         try original.write(to: url, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let workspace = WorkspaceModel()
+        let suiteName = "Inkstone.WorkspaceRegression.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let preferences = EditorPreferences(defaults: defaults)
+        preferences.defaultDocumentLayout = .editor
+        preferences.autosaveEnabled = false
+        let workspace = WorkspaceModel(
+            preferences: preferences,
+            documentSafety: nil,
+            restoresState: false
+        )
         workspace.openFromExternalEvent(url)
 
         guard let document = workspace.selectedDocument else {
             fatalError("External file was not opened")
         }
         precondition(document.url?.standardizedFileURL == url.standardizedFileURL)
-        precondition(workspace.layout == .preview, "External file did not enter Reader mode")
-        precondition(workspace.columnVisibility == .detailOnly, "Sidebar remained visible")
+        precondition(workspace.layout == .editor, "External file ignored the preferred Editor layout")
+        precondition(workspace.columnVisibility == .all, "Editor layout unexpectedly hid the sidebar")
 
-        document.text += "\n这次编辑只能手动保存。\n"
+        preferences.defaultDocumentLayout = .preview
+        preferences.readerShowsSidebar = false
+        workspace.openFromExternalEvent(url)
+        precondition(workspace.layout == .preview, "External file ignored the preferred Reader layout")
+        precondition(workspace.columnVisibility == .detailOnly, "Reader layout did not hide its disabled sidebar")
+
+        preferences.readerShowsSidebar = true
+        workspace.openFromExternalEvent(url)
+        precondition(workspace.columnVisibility == .all, "Reader layout ignored its enabled sidebar")
+
+        preferences.defaultDocumentLayout = .editor
+        workspace.openFromExternalEvent(url)
+
+        document.text += "\nThis edit should require an explicit save.\n"
         try await Task.sleep(for: .milliseconds(900))
 
         precondition(document.isDirty, "Edited document did not remain dirty")
