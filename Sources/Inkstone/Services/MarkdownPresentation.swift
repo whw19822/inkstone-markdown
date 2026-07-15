@@ -16,6 +16,7 @@ struct MarkdownPresentationSpan: Equatable {
         case strong
         case emphasis
         case strikethrough
+        case highlight
         case inlineCode
         case codeBlock
         case blockQuote
@@ -165,7 +166,7 @@ enum MarkdownPresentationParser {
                 spans.append(MarkdownPresentationSpan(
                     kind: .listItem,
                     range: range,
-                    markerRanges: linePrefixRanges(
+                    markerRanges: firstLinePrefixRange(
                         in: range,
                         source: source,
                         pattern: #"^\s*(?:[-+*]|\d+[.)])\s+"#
@@ -193,8 +194,19 @@ enum MarkdownPresentationParser {
         }
 
         walk(document)
-        let tasks = taskItems(in: source)
-        spans.append(contentsOf: customBlockSpans(in: source))
+        let codeBlockRanges = spans.compactMap { span -> NSRange? in
+            if case .codeBlock = span.kind { return span.range }
+            return nil
+        }
+        let tasks = taskItems(in: source, excluding: codeBlockRanges)
+        spans.append(contentsOf: customBlockSpans(in: source, excluding: codeBlockRanges))
+        let codeRanges = spans.compactMap { span -> NSRange? in
+            switch span.kind {
+            case .inlineCode, .codeBlock: span.range
+            default: nil
+            }
+        }
+        spans.append(contentsOf: highlightSpans(in: source, excluding: codeRanges))
 
         return MarkdownPresentationSnapshot(
             source: source,
@@ -244,11 +256,22 @@ enum MarkdownPresentationParser {
         }
     }
 
-    private static func taskItems(in source: String) -> [MarkdownTaskItem] {
+    private static func firstLinePrefixRange(in range: NSRange, source: String, pattern: String) -> [NSRange] {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let value = (source as NSString).substring(with: range) as NSString
+        let firstLine = value.lineRange(for: NSRange(location: 0, length: 0))
+        guard let match = regex.firstMatch(in: value as String, range: firstLine) else { return [] }
+        return [NSRange(location: range.location + match.range.location, length: match.range.length)]
+    }
+
+    private static func taskItems(in source: String, excluding excludedRanges: [NSRange]) -> [MarkdownTaskItem] {
         let pattern = #"^(\s*[-+*]\s+)\[([ xX])\](\s+)"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]) else { return [] }
         let nsSource = source as NSString
-        return regex.matches(in: source, range: NSRange(location: 0, length: nsSource.length)).map { match in
+        return regex.matches(in: source, range: NSRange(location: 0, length: nsSource.length)).compactMap { match in
+            guard !excludedRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) else {
+                return nil
+            }
             let lineRange = nsSource.lineRange(for: match.range)
             let stateRange = match.range(at: 2)
             let state = nsSource.substring(with: stateRange).lowercased()
@@ -261,7 +284,10 @@ enum MarkdownPresentationParser {
         }
     }
 
-    private static func customBlockSpans(in source: String) -> [MarkdownPresentationSpan] {
+    private static func customBlockSpans(
+        in source: String,
+        excluding excludedRanges: [NSRange]
+    ) -> [MarkdownPresentationSpan] {
         var spans: [MarkdownPresentationSpan] = []
         let nsSource = source as NSString
 
@@ -269,6 +295,9 @@ enum MarkdownPresentationParser {
             pattern: #"(?ms)^\$\$\s*\n.*?^\$\$\s*$"#
         ) {
             for match in regex.matches(in: source, range: NSRange(location: 0, length: nsSource.length)) {
+                guard !excludedRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) else {
+                    continue
+                }
                 let firstLine = nsSource.lineRange(for: NSRange(location: match.range.location, length: 0))
                 let lastLocation = max(match.range.location, NSMaxRange(match.range) - 1)
                 let lastLine = nsSource.lineRange(for: NSRange(location: lastLocation, length: 0))
@@ -286,6 +315,24 @@ enum MarkdownPresentationParser {
             spans.append(MarkdownPresentationSpan(kind: .frontMatter, range: match.range, markerRanges: []))
         }
         return spans
+    }
+
+    private static func highlightSpans(in source: String, excluding excludedRanges: [NSRange]) -> [MarkdownPresentationSpan] {
+        guard let regex = try? NSRegularExpression(pattern: #"==([^=\n]+)=="#) else { return [] }
+        let sourceRange = NSRange(location: 0, length: (source as NSString).length)
+        return regex.matches(in: source, range: sourceRange).compactMap { match in
+            guard !excludedRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) else {
+                return nil
+            }
+            return MarkdownPresentationSpan(
+                kind: .highlight,
+                range: match.range,
+                markerRanges: [
+                    NSRange(location: match.range.location, length: 2),
+                    NSRange(location: NSMaxRange(match.range) - 2, length: 2)
+                ]
+            )
+        }
     }
 
     private static func parseTable(in range: NSRange, source: String) -> MarkdownTableItem? {

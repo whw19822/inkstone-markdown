@@ -60,7 +60,8 @@ struct MarkdownTextView: NSViewRepresentable {
         textView.isContinuousSpellCheckingEnabled = spellCheck
         textView.usesFindPanel = true
         textView.usesFontPanel = false
-        textView.drawsBackground = false
+        textView.drawsBackground = true
+        textView.backgroundColor = .textBackgroundColor
         textView.textContainerInset = NSSize(width: 34, height: 42)
         textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
@@ -303,6 +304,8 @@ struct MarkdownTextView: NSViewRepresentable {
         private func resetPresentation(in textView: EditorTextView) {
             textView.presentationDecorations = []
             textView.presentationTasks = []
+            textView.backgroundColor = .textBackgroundColor
+            textView.enclosingScrollView?.backgroundColor = .textBackgroundColor
             guard let storage = textView.textStorage else { return }
             let range = NSRange(location: 0, length: storage.length)
             guard range.length > 0 else { return }
@@ -509,7 +512,13 @@ struct MarkdownTextView: NSViewRepresentable {
 }
 
 final class EditorTextView: NSTextView {
-    var usesLiveEditing = false
+    var usesLiveEditing = false {
+        didSet {
+            guard oldValue != usesLiveEditing else { return }
+            needsLayout = true
+            updateReadingGeometry()
+        }
+    }
     var presentationDecorations: [MarkdownBlockDecoration] = [] {
         didSet { needsDisplay = true }
     }
@@ -518,12 +527,18 @@ final class EditorTextView: NSTextView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        enclosingScrollView?.backgroundColor = .clear
+        enclosingScrollView?.backgroundColor = backgroundColor
+        updateReadingGeometry()
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        drawPresentationDecorations(in: dirtyRect)
-        super.draw(dirtyRect)
+    override func layout() {
+        updateReadingGeometry()
+        super.layout()
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        drawPresentationDecorations(in: rect)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -690,6 +705,26 @@ final class EditorTextView: NSTextView {
             guard rect.intersects(dirtyRect.insetBy(dx: -24, dy: -24)) else { continue }
 
             switch decoration.kind {
+            case let .heading(level):
+                let lineY = rect.maxY + (level == 1 ? 5 : 3)
+                NSColor.separatorColor.withAlphaComponent(0.72).setStroke()
+                let line = NSBezierPath()
+                line.lineWidth = 1
+                line.move(to: NSPoint(x: textContainerOrigin.x + 3, y: lineY))
+                line.line(to: NSPoint(x: bounds.width - textContainerOrigin.x - 3, y: lineY))
+                line.stroke()
+
+            case .inlineCode:
+                let background = isDark
+                    ? NSColor.white.withAlphaComponent(0.055)
+                    : NSColor.black.withAlphaComponent(0.045)
+                background.setFill()
+                NSBezierPath(roundedRect: rect.insetBy(dx: -4, dy: -2), xRadius: 5, yRadius: 5).fill()
+                NSColor.separatorColor.withAlphaComponent(0.62).setStroke()
+                let border = NSBezierPath(roundedRect: rect.insetBy(dx: -4, dy: -2), xRadius: 5, yRadius: 5)
+                border.lineWidth = 0.8
+                border.stroke()
+
             case .code:
                 let background = isDark
                     ? NSColor.white.withAlphaComponent(0.055)
@@ -702,10 +737,25 @@ final class EditorTextView: NSTextView {
                     height: rect.height + 10
                 )
                 NSBezierPath(roundedRect: blockRect, xRadius: 8, yRadius: 8).fill()
+                NSColor.separatorColor.withAlphaComponent(0.72).setStroke()
+                let border = NSBezierPath(roundedRect: blockRect, xRadius: 8, yRadius: 8)
+                border.lineWidth = 1
+                border.stroke()
 
             case .quote:
+                let quoteBackground = isDark
+                    ? NSColor(calibratedRed: 0.157, green: 0.145, blue: 0.133, alpha: 1)
+                    : NSColor(calibratedRed: 0.969, green: 0.949, blue: 0.925, alpha: 1)
+                quoteBackground.setFill()
+                let quoteRect = NSRect(
+                    x: textContainerOrigin.x + 5,
+                    y: rect.minY - 5,
+                    width: max(40, bounds.width - textContainerOrigin.x * 2 - 10),
+                    height: rect.height + 10
+                )
+                NSBezierPath(roundedRect: quoteRect, xRadius: 8, yRadius: 8).fill()
                 NSColor.controlAccentColor.withAlphaComponent(0.72).setFill()
-                NSBezierPath(roundedRect: NSRect(x: textContainerOrigin.x + 2, y: rect.minY, width: 3, height: rect.height), xRadius: 1.5, yRadius: 1.5).fill()
+                NSBezierPath(roundedRect: NSRect(x: quoteRect.minX, y: quoteRect.minY, width: 3, height: quoteRect.height), xRadius: 1.5, yRadius: 1.5).fill()
 
             case .rule:
                 NSColor.separatorColor.setStroke()
@@ -731,7 +781,73 @@ final class EditorTextView: NSTextView {
                 let path = NSBezierPath(roundedRect: rect.insetBy(dx: -8, dy: -5), xRadius: 6, yRadius: 6)
                 path.lineWidth = 1
                 path.stroke()
+
+            case .bullet:
+                let side = min(6, max(4, rect.height * 0.3))
+                NSColor.secondaryLabelColor.setFill()
+                NSBezierPath(ovalIn: NSRect(
+                    x: rect.minX + 5,
+                    y: rect.midY - side * 0.5,
+                    width: side,
+                    height: side
+                )).fill()
+
+            case let .task(isChecked):
+                let side = min(17, max(13, rect.height * 0.72))
+                let checkboxRect = NSRect(
+                    x: rect.minX + 1,
+                    y: rect.midY - side * 0.5,
+                    width: side,
+                    height: side
+                )
+                let box = NSBezierPath(roundedRect: checkboxRect, xRadius: 3, yRadius: 3)
+                box.lineWidth = 1.35
+                if isChecked {
+                    NSColor.controlAccentColor.setFill()
+                    box.fill()
+                    NSColor.white.setStroke()
+                    let check = NSBezierPath()
+                    check.lineWidth = 1.7
+                    check.lineCapStyle = .round
+                    check.lineJoinStyle = .round
+                    check.move(to: NSPoint(x: checkboxRect.minX + side * 0.24, y: checkboxRect.midY))
+                    check.line(to: NSPoint(x: checkboxRect.minX + side * 0.43, y: checkboxRect.maxY - side * 0.25))
+                    check.line(to: NSPoint(x: checkboxRect.maxX - side * 0.2, y: checkboxRect.minY + side * 0.27))
+                    check.stroke()
+                } else {
+                    NSColor.secondaryLabelColor.setStroke()
+                    box.stroke()
+                }
+
+            case let .renderedBlock(block):
+                let contentWidth = max(0, bounds.width - textContainerOrigin.x * 2)
+                let x = textContainerOrigin.x + max(0, (contentWidth - block.size.width) * 0.5)
+                let y = rect.minY + max(5, (rect.height - block.size.height) * 0.5)
+                block.image.draw(
+                    in: NSRect(origin: NSPoint(x: x, y: y), size: block.size),
+                    from: NSRect(origin: .zero, size: block.image.size),
+                    operation: .sourceOver,
+                    fraction: 1,
+                    respectFlipped: true,
+                    hints: [.interpolation: NSImageInterpolation.high]
+                )
             }
+        }
+    }
+
+    private func updateReadingGeometry() {
+        let horizontalInset: CGFloat
+        let verticalInset: CGFloat
+        if usesLiveEditing {
+            horizontalInset = max(36, (bounds.width - 800) * 0.5)
+            verticalInset = 58
+        } else {
+            horizontalInset = 34
+            verticalInset = 42
+        }
+        let desired = NSSize(width: horizontalInset, height: verticalInset)
+        if textContainerInset != desired {
+            textContainerInset = desired
         }
     }
 }

@@ -70,7 +70,7 @@ INKSTONE_SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk ./scrip
 
 ```text
 Sources/Inkstone/
-├── Editor/      # 所见即所得 NSTextView、格式化、附件和源码高亮
+├── Editor/      # 所见即所得 NSTextView、格式化、块级绘制和源码高亮
 ├── Models/      # 文档、工作区和偏好设置状态
 ├── Services/    # GFM 展示快照、HTML/CSS 输出和 PDF 导出
 └── Views/       # SwiftUI 工作区、侧栏、标签、大纲和设置
