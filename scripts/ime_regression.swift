@@ -22,7 +22,7 @@ struct IMERegression {
             lineHeight: 1.55,
             spellCheck: false,
             showLineNumbers: false,
-            synchronizedScrolling: false,
+            mode: .live,
             baseURL: nil,
             onMetricsChange: { metrics = $0 }
         )
@@ -49,6 +49,27 @@ struct IMERegression {
         precondition(!textView.hasMarkedText(), "The committed candidate remained marked")
         precondition(box.value == "你", "The committed Chinese candidate was not published")
         precondition(metrics.characters == 1, "Cursor metrics were not refreshed after commit")
+
+        textView.usesLiveEditing = true
+        textView.string = "- first"
+        textView.setSelectedRange(NSRange(location: 7, length: 0))
+        textView.insertNewline(nil)
+        precondition(textView.string == "- first\n- ", "Bulleted list did not continue")
+
+        textView.string = "1. first"
+        textView.setSelectedRange(NSRange(location: 8, length: 0))
+        textView.insertNewline(nil)
+        precondition(textView.string == "1. first\n2. ", "Numbered list did not increment")
+
+        textView.string = "- [x] done"
+        textView.setSelectedRange(NSRange(location: 10, length: 0))
+        textView.insertNewline(nil)
+        precondition(textView.string == "- [x] done\n- [ ] ", "Task list did not continue unchecked")
+
+        textView.string = "- "
+        textView.setSelectedRange(NSRange(location: 2, length: 0))
+        textView.insertNewline(nil)
+        precondition(textView.string.isEmpty, "Empty list item did not exit the list")
         print("IME regression passed")
     }
 

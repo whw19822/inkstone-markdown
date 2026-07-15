@@ -19,7 +19,7 @@ struct WorkspaceRegression {
             fatalError("External file was not opened")
         }
         precondition(document.url?.standardizedFileURL == url.standardizedFileURL)
-        precondition(workspace.layout == .preview, "External file did not enter Reader mode")
+        precondition(workspace.layout == .live, "External file did not enter Live Editor mode")
         precondition(workspace.columnVisibility == .detailOnly, "Sidebar remained visible")
 
         let firstDocumentID = document.id

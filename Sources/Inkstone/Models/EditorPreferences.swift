@@ -45,7 +45,6 @@ final class EditorPreferences: ObservableObject {
         static let lineHeight = "lineHeight"
         static let spellCheck = "spellCheck"
         static let showLineNumbers = "showLineNumbers"
-        static let synchronizedScrolling = "synchronizedScrolling"
     }
 
     @Published var theme: AppTheme { didSet { defaults.set(theme.rawValue, forKey: Key.theme) } }
@@ -54,7 +53,6 @@ final class EditorPreferences: ObservableObject {
     @Published var lineHeight: Double { didSet { defaults.set(lineHeight, forKey: Key.lineHeight) } }
     @Published var spellCheck: Bool { didSet { defaults.set(spellCheck, forKey: Key.spellCheck) } }
     @Published var showLineNumbers: Bool { didSet { defaults.set(showLineNumbers, forKey: Key.showLineNumbers) } }
-    @Published var synchronizedScrolling: Bool { didSet { defaults.set(synchronizedScrolling, forKey: Key.synchronizedScrolling) } }
 
     private let defaults = UserDefaults.standard
 
@@ -67,6 +65,5 @@ final class EditorPreferences: ObservableObject {
         lineHeight = storedLineHeight == 0 ? 1.55 : storedLineHeight
         spellCheck = defaults.object(forKey: Key.spellCheck) as? Bool ?? true
         showLineNumbers = defaults.bool(forKey: Key.showLineNumbers)
-        synchronizedScrolling = defaults.object(forKey: Key.synchronizedScrolling) as? Bool ?? true
     }
 }

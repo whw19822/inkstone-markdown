@@ -14,7 +14,6 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
 
                 Toggle("Check spelling while typing", isOn: $preferences.spellCheck)
-                Toggle("Synchronize editor and reader scrolling", isOn: $preferences.synchronizedScrolling)
             }
             .formStyle(.grouped)
             .padding(8)

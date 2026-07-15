@@ -33,7 +33,7 @@ struct MarkdownTextView: NSViewRepresentable {
     let lineHeight: CGFloat
     let spellCheck: Bool
     let showLineNumbers: Bool
-    let synchronizedScrolling: Bool
+    let mode: EditorLayout
     let baseURL: URL?
     let onMetricsChange: (CursorMetrics) -> Void
 
@@ -70,15 +70,18 @@ struct MarkdownTextView: NSViewRepresentable {
         textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
         textView.textContainer?.widthTracksTextView = true
         textView.string = text
+        textView.usesLiveEditing = mode == .live
         scrollView.documentView = textView
         context.coordinator.textView = textView
         context.coordinator.scrollView = scrollView
-        context.coordinator.observeScrolling(in: scrollView)
+        textView.onToggleTask = { [weak coordinator = context.coordinator] task in
+            coordinator?.toggle(task)
+        }
 
         let ruler = LineNumberRulerView(textView: textView)
         scrollView.verticalRulerView = ruler
-        scrollView.hasVerticalRuler = showLineNumbers
-        scrollView.rulersVisible = showLineNumbers
+        scrollView.hasVerticalRuler = showLineNumbers && mode == .source
+        scrollView.rulersVisible = showLineNumbers && mode == .source
         context.coordinator.ruler = ruler
 
         context.coordinator.updateConfiguration(force: true)
@@ -91,13 +94,11 @@ struct MarkdownTextView: NSViewRepresentable {
         context.coordinator.updateParent(self)
         guard let textView = scrollView.documentView as? EditorTextView else { return }
         context.coordinator.replaceTextFromModelIfNeeded(text)
+        textView.usesLiveEditing = mode == .live
         textView.isContinuousSpellCheckingEnabled = spellCheck
-        scrollView.hasVerticalRuler = showLineNumbers
-        scrollView.rulersVisible = showLineNumbers
+        scrollView.hasVerticalRuler = showLineNumbers && mode == .source
+        scrollView.rulersVisible = showLineNumbers && mode == .source
         context.coordinator.updateConfiguration()
-        if synchronizedScrolling {
-            context.coordinator.scheduleScrollPositionPublish()
-        }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -107,18 +108,14 @@ struct MarkdownTextView: NSViewRepresentable {
         weak var ruler: LineNumberRulerView?
         private var formatObserver: NSObjectProtocol?
         private var headingObserver: NSObjectProtocol?
-        private var previewScrollObserver: NSObjectProtocol?
-        private var boundsObserver: NSObjectProtocol?
         private var modelSyncWorkItem: DispatchWorkItem?
         private var metricsWorkItem: DispatchWorkItem?
         private var highlightWorkItem: DispatchWorkItem?
-        private var scrollPublishWorkItem: DispatchWorkItem?
-        private var syncedScrollReleaseWorkItem: DispatchWorkItem?
         private var isReplacingTextFromModel = false
-        private var isApplyingSyncedScroll = false
         private var lastConfiguration: Configuration?
         private var lastMetrics: CursorMetrics?
-        private var lastPublishedSourceLocation: Int?
+        private var presentationSource: String?
+        private var presentationSnapshot: MarkdownPresentationSnapshot?
 
         private struct Configuration: Equatable {
             let fontSize: CGFloat
@@ -146,63 +143,26 @@ struct MarkdownTextView: NSViewRepresentable {
                 guard let range = notification.userInfo?["range"] as? NSRange else { return }
                 self?.scrollTo(range: range)
             }
-            previewScrollObserver = NotificationCenter.default.addObserver(
-                forName: .previewScrollPositionDidChange,
-                object: nil,
-                queue: .main
-            ) { [weak self] notification in
-                guard let self,
-                      self.parent.synchronizedScrolling,
-                      let location = MarkdownScrollSync.sourceLocation(
-                        from: notification,
-                        documentID: self.parent.documentID
-                      ) else { return }
-                self.scrollToSourceLocation(location)
-            }
         }
 
         deinit {
             modelSyncWorkItem?.cancel()
             metricsWorkItem?.cancel()
             highlightWorkItem?.cancel()
-            scrollPublishWorkItem?.cancel()
-            syncedScrollReleaseWorkItem?.cancel()
             if let formatObserver { NotificationCenter.default.removeObserver(formatObserver) }
             if let headingObserver { NotificationCenter.default.removeObserver(headingObserver) }
-            if let previewScrollObserver { NotificationCenter.default.removeObserver(previewScrollObserver) }
-            if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
         }
 
         func updateParent(_ parent: MarkdownTextView) {
             if self.parent.documentID != parent.documentID {
-                lastPublishedSourceLocation = nil
+                presentationSource = nil
+                presentationSnapshot = nil
             }
+            let modeChanged = self.parent.mode != parent.mode
             self.parent = parent
-            if !parent.synchronizedScrolling {
-                scrollPublishWorkItem?.cancel()
-                syncedScrollReleaseWorkItem?.cancel()
-                isApplyingSyncedScroll = false
+            if modeChanged {
+                scheduleHighlight(delay: 0)
             }
-        }
-
-        func observeScrolling(in scrollView: NSScrollView) {
-            if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
-            scrollView.contentView.postsBoundsChangedNotifications = true
-            boundsObserver = NotificationCenter.default.addObserver(
-                forName: NSView.boundsDidChangeNotification,
-                object: scrollView.contentView,
-                queue: .main
-            ) { [weak self] _ in
-                self?.scheduleScrollPositionPublish()
-            }
-        }
-
-        func scheduleScrollPositionPublish() {
-            guard parent.synchronizedScrolling, !isApplyingSyncedScroll else { return }
-            scrollPublishWorkItem?.cancel()
-            let item = DispatchWorkItem { [weak self] in self?.publishScrollPositionNow() }
-            scrollPublishWorkItem = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.035, execute: item)
         }
 
         func textDidChange(_ notification: Notification) {
@@ -214,6 +174,8 @@ struct MarkdownTextView: NSViewRepresentable {
                 ruler?.needsDisplay = true
                 return
             }
+            presentationSource = nil
+            presentationSnapshot = nil
             scheduleModelSync()
             scheduleHighlight()
             ruler?.needsDisplay = true
@@ -222,6 +184,9 @@ struct MarkdownTextView: NSViewRepresentable {
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !isReplacingTextFromModel, textView?.hasMarkedText() != true else { return }
             scheduleMetrics()
+            if parent.mode == .live {
+                scheduleHighlight(delay: 0.012)
+            }
         }
 
         func replaceTextFromModelIfNeeded(_ text: String) {
@@ -280,18 +245,78 @@ struct MarkdownTextView: NSViewRepresentable {
 
         func scheduleHighlight(delay: TimeInterval = 0.08) {
             highlightWorkItem?.cancel()
+            guard let textView, !textView.hasMarkedText() else { return }
+            let source = textView.string
+
+            if parent.mode == .source {
+                let item = DispatchWorkItem { [weak self] in
+                    guard let self, let textView = self.textView, !textView.hasMarkedText() else { return }
+                    self.resetPresentation(in: textView)
+                    SyntaxHighlighter.apply(to: textView, appearance: textView.effectiveAppearance)
+                    self.ruler?.needsDisplay = true
+                }
+                highlightWorkItem = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+                return
+            }
+
+            if presentationSource == source, let presentationSnapshot {
+                let item = DispatchWorkItem { [weak self] in
+                    self?.apply(presentationSnapshot)
+                }
+                highlightWorkItem = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+                return
+            }
+
             let item = DispatchWorkItem { [weak self] in
-                guard let self,
-                      let textView = self.textView,
-                      !textView.hasMarkedText() else { return }
-                SyntaxHighlighter.apply(
-                    to: textView,
-                    appearance: textView.effectiveAppearance
-                )
-                self.ruler?.needsDisplay = true
+                let snapshot = MarkdownPresentationParser.parse(source)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self,
+                          let textView = self.textView,
+                          !textView.hasMarkedText(),
+                          textView.string == source,
+                          self.parent.mode == .live else { return }
+                    self.presentationSource = source
+                    self.presentationSnapshot = snapshot
+                    self.apply(snapshot)
+                }
             }
             highlightWorkItem = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay, execute: item)
+        }
+
+        private func apply(_ snapshot: MarkdownPresentationSnapshot) {
+            guard let textView, !textView.hasMarkedText(), textView.string == snapshot.source else { return }
+            LiveMarkdownStyler.apply(
+                snapshot,
+                to: textView,
+                selection: textView.selectedRange(),
+                fontSize: parent.fontSize,
+                typeface: parent.typeface,
+                lineHeight: parent.lineHeight,
+                baseURL: parent.baseURL
+            )
+            ruler?.needsDisplay = true
+        }
+
+        private func resetPresentation(in textView: EditorTextView) {
+            textView.presentationDecorations = []
+            textView.presentationTasks = []
+            guard let storage = textView.textStorage else { return }
+            let range = NSRange(location: 0, length: storage.length)
+            guard range.length > 0 else { return }
+            textView.layoutManager?.removeTemporaryAttribute(.foregroundColor, forCharacterRange: range)
+            textView.layoutManager?.removeTemporaryAttribute(.backgroundColor, forCharacterRange: range)
+            textView.layoutManager?.removeTemporaryAttribute(.underlineStyle, forCharacterRange: range)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineHeightMultiple = parent.lineHeight
+            paragraph.paragraphSpacing = parent.fontSize * 0.24
+            storage.setAttributes([
+                .font: parent.typeface.font(size: parent.fontSize),
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: paragraph
+            ], range: range)
         }
 
         func scheduleMetrics() {
@@ -342,78 +367,6 @@ struct MarkdownTextView: NSViewRepresentable {
             parent.onMetricsChange(metrics)
         }
 
-        private func publishScrollPositionNow() {
-            guard parent.synchronizedScrolling,
-                  !isApplyingSyncedScroll,
-                  let textView,
-                  let scrollView,
-                  let layoutManager = textView.layoutManager,
-                  let textContainer = textView.textContainer else { return }
-
-            let textLength = (textView.string as NSString).length
-            let bounds = scrollView.contentView.bounds
-            let guideOffset = min(80, bounds.height * 0.18)
-            let point = NSPoint(
-                x: 0,
-                y: max(0, bounds.minY - textView.textContainerOrigin.y + guideOffset)
-            )
-            let sourceLocation: Int
-            if textLength == 0 || layoutManager.numberOfGlyphs == 0 {
-                sourceLocation = 0
-            } else {
-                let glyphIndex = min(
-                    layoutManager.glyphIndex(for: point, in: textContainer),
-                    layoutManager.numberOfGlyphs - 1
-                )
-                sourceLocation = min(layoutManager.characterIndexForGlyph(at: glyphIndex), textLength)
-            }
-            guard sourceLocation != lastPublishedSourceLocation else { return }
-            lastPublishedSourceLocation = sourceLocation
-            NotificationCenter.default.post(
-                name: .editorScrollPositionDidChange,
-                object: nil,
-                userInfo: MarkdownScrollSync.userInfo(
-                    documentID: parent.documentID,
-                    sourceLocation: sourceLocation
-                )
-            )
-        }
-
-        private func scrollToSourceLocation(_ sourceLocation: Int) {
-            guard parent.synchronizedScrolling,
-                  let textView,
-                  let scrollView,
-                  let layoutManager = textView.layoutManager,
-                  let textContainer = textView.textContainer else { return }
-
-            let textLength = (textView.string as NSString).length
-            guard textLength > 0, layoutManager.numberOfGlyphs > 0 else { return }
-            let characterLocation = min(max(sourceLocation, 0), textLength - 1)
-            let glyphRange = layoutManager.glyphRange(
-                forCharacterRange: NSRange(location: characterLocation, length: 1),
-                actualCharacterRange: nil
-            )
-            let glyphRect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
-            let clipView = scrollView.contentView
-            let guideOffset = min(80, clipView.bounds.height * 0.18)
-            let maximumY = max(0, textView.bounds.height - clipView.bounds.height)
-            let targetY = min(
-                max(0, glyphRect.minY + textView.textContainerOrigin.y - guideOffset),
-                maximumY
-            )
-            guard abs(clipView.bounds.minY - targetY) > 0.75 else { return }
-
-            isApplyingSyncedScroll = true
-            syncedScrollReleaseWorkItem?.cancel()
-            clipView.scroll(to: NSPoint(x: clipView.bounds.minX, y: targetY))
-            scrollView.reflectScrolledClipView(clipView)
-            let release = DispatchWorkItem { [weak self] in
-                self?.isApplyingSyncedScroll = false
-            }
-            syncedScrollReleaseWorkItem = release
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: release)
-        }
-
         private func apply(_ command: MarkdownFormatCommand) {
             guard let textView,
                   !textView.hasMarkedText(),
@@ -435,6 +388,23 @@ struct MarkdownTextView: NSViewRepresentable {
             case .codeBlock: insertBlock("```\n", suffix: "\n```", placeholder: "code")
             case .horizontalRule: insertTextAtSelection("\n---\n")
             }
+        }
+
+        func toggle(_ task: MarkdownTaskItem) {
+            guard let textView,
+                  parent.mode == .live,
+                  !textView.hasMarkedText(),
+                  task.stateRange.location != NSNotFound,
+                  NSMaxRange(task.stateRange) <= (textView.string as NSString).length else { return }
+            let replacement = task.isChecked ? " " : "x"
+            guard textView.shouldChangeText(in: task.stateRange, replacementString: replacement) else { return }
+            let selection = textView.selectedRange()
+            textView.textStorage?.replaceCharacters(in: task.stateRange, with: replacement)
+            textView.didChangeText()
+            textView.setSelectedRange(selection)
+            presentationSource = nil
+            presentationSnapshot = nil
+            scheduleHighlight(delay: 0)
         }
 
         private func wrap(_ prefix: String, _ suffix: String, placeholder: String) {
@@ -539,9 +509,70 @@ struct MarkdownTextView: NSViewRepresentable {
 }
 
 final class EditorTextView: NSTextView {
+    var usesLiveEditing = false
+    var presentationDecorations: [MarkdownBlockDecoration] = [] {
+        didSet { needsDisplay = true }
+    }
+    var presentationTasks: [MarkdownTaskItem] = []
+    var onToggleTask: ((MarkdownTaskItem) -> Void)?
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         enclosingScrollView?.backgroundColor = .clear
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        drawPresentationDecorations(in: dirtyRect)
+        super.draw(dirtyRect)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if usesLiveEditing,
+           let characterIndex = characterIndex(at: event),
+           let task = presentationTasks.first(where: { NSLocationInRange(characterIndex, $0.markerRange) }) {
+            onToggleTask?(task)
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        guard usesLiveEditing,
+              !hasMarkedText(),
+              selectedRange().length == 0,
+              let continuation = currentLineContinuation(),
+              continuation.isAtLineEnd else {
+            super.insertNewline(sender)
+            return
+        }
+
+        if continuation.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let range = NSRange(location: continuation.lineRange.location, length: continuation.prefixLength)
+            guard shouldChangeText(in: range, replacementString: "") else { return }
+            textStorage?.replaceCharacters(in: range, with: "")
+            didChangeText()
+            setSelectedRange(NSRange(location: continuation.lineRange.location, length: 0))
+            return
+        }
+
+        insertText("\n\(continuation.nextPrefix)", replacementRange: selectedRange())
+    }
+
+    override func deleteBackward(_ sender: Any?) {
+        guard usesLiveEditing,
+              !hasMarkedText(),
+              selectedRange().length == 0,
+              let continuation = currentLineContinuation(),
+              continuation.content.isEmpty,
+              selectedRange().location == continuation.lineRange.location + continuation.prefixLength else {
+            super.deleteBackward(sender)
+            return
+        }
+        let range = NSRange(location: continuation.lineRange.location, length: continuation.prefixLength)
+        guard shouldChangeText(in: range, replacementString: "") else { return }
+        textStorage?.replaceCharacters(in: range, with: "")
+        didChangeText()
+        setSelectedRange(NSRange(location: continuation.lineRange.location, length: 0))
     }
 
     override func paste(_ sender: Any?) {
@@ -549,6 +580,158 @@ final class EditorTextView: NSTextView {
             insertText(value, replacementRange: selectedRange())
         } else {
             super.paste(sender)
+        }
+    }
+
+    private struct LineContinuation {
+        let lineRange: NSRange
+        let prefixLength: Int
+        let content: String
+        let nextPrefix: String
+        let isAtLineEnd: Bool
+    }
+
+    private func currentLineContinuation() -> LineContinuation? {
+        let nsText = string as NSString
+        let caret = min(selectedRange().location, nsText.length)
+        let lineRange = nsText.lineRange(for: NSRange(location: caret, length: 0))
+        let contentEnd = lineRange.length > 0 && nsText.substring(with: lineRange).hasSuffix("\n")
+            ? NSMaxRange(lineRange) - 1
+            : NSMaxRange(lineRange)
+        let beforeRange = NSRange(location: lineRange.location, length: max(0, caret - lineRange.location))
+        let before = nsText.substring(with: beforeRange)
+
+        if let match = match(#"^(\s*[-+*]\s+\[[ xX]\]\s+)(.*)$"#, in: before) {
+            let prefix = (before as NSString).substring(with: match.range(at: 1))
+            let content = (before as NSString).substring(with: match.range(at: 2))
+            return LineContinuation(
+                lineRange: lineRange,
+                prefixLength: (prefix as NSString).length,
+                content: content,
+                nextPrefix: prefix.replacingOccurrences(of: #"\[[xX]\]"#, with: "[ ]", options: .regularExpression),
+                isAtLineEnd: caret == contentEnd
+            )
+        }
+        if let match = match(#"^(\s*[-+*]\s+)(.*)$"#, in: before) {
+            let prefix = (before as NSString).substring(with: match.range(at: 1))
+            return LineContinuation(
+                lineRange: lineRange,
+                prefixLength: (prefix as NSString).length,
+                content: (before as NSString).substring(with: match.range(at: 2)),
+                nextPrefix: prefix,
+                isAtLineEnd: caret == contentEnd
+            )
+        }
+        if let match = match(#"^(\s*)(\d+)([.)]\s+)(.*)$"#, in: before) {
+            let indent = (before as NSString).substring(with: match.range(at: 1))
+            let number = Int((before as NSString).substring(with: match.range(at: 2))) ?? 1
+            let separator = (before as NSString).substring(with: match.range(at: 3))
+            let prefixLength = match.range(at: 4).location
+            return LineContinuation(
+                lineRange: lineRange,
+                prefixLength: prefixLength,
+                content: (before as NSString).substring(with: match.range(at: 4)),
+                nextPrefix: "\(indent)\(number + 1)\(separator)",
+                isAtLineEnd: caret == contentEnd
+            )
+        }
+        if let match = match(#"^(\s*>\s?)(.*)$"#, in: before) {
+            let prefix = (before as NSString).substring(with: match.range(at: 1))
+            return LineContinuation(
+                lineRange: lineRange,
+                prefixLength: (prefix as NSString).length,
+                content: (before as NSString).substring(with: match.range(at: 2)),
+                nextPrefix: prefix,
+                isAtLineEnd: caret == contentEnd
+            )
+        }
+        return nil
+    }
+
+    private func match(_ pattern: String, in value: String) -> NSTextCheckingResult? {
+        try? NSRegularExpression(pattern: pattern).firstMatch(
+            in: value,
+            range: NSRange(location: 0, length: (value as NSString).length)
+        )
+    }
+
+    private func characterIndex(at event: NSEvent) -> Int? {
+        guard let layoutManager, let textContainer, layoutManager.numberOfGlyphs > 0 else { return nil }
+        let point = convert(event.locationInWindow, from: nil)
+        let containerPoint = NSPoint(
+            x: point.x - textContainerOrigin.x,
+            y: point.y - textContainerOrigin.y
+        )
+        var fraction: CGFloat = 0
+        let glyphIndex = layoutManager.glyphIndex(
+            for: containerPoint,
+            in: textContainer,
+            fractionOfDistanceThroughGlyph: &fraction
+        )
+        guard glyphIndex < layoutManager.numberOfGlyphs else { return nil }
+        return layoutManager.characterIndexForGlyph(at: glyphIndex)
+    }
+
+    private func drawPresentationDecorations(in dirtyRect: NSRect) {
+        guard let layoutManager, let textContainer, layoutManager.numberOfGlyphs > 0 else { return }
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+
+        for decoration in presentationDecorations {
+            guard decoration.range.location != NSNotFound,
+                  decoration.range.location < (string as NSString).length else { continue }
+            let safeLength = min(decoration.range.length, (string as NSString).length - decoration.range.location)
+            let characterRange = NSRange(location: decoration.range.location, length: max(1, safeLength))
+            let glyphRange = layoutManager.glyphRange(forCharacterRange: characterRange, actualCharacterRange: nil)
+            var rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+            rect.origin.x += textContainerOrigin.x
+            rect.origin.y += textContainerOrigin.y
+            guard rect.intersects(dirtyRect.insetBy(dx: -24, dy: -24)) else { continue }
+
+            switch decoration.kind {
+            case .code:
+                let background = isDark
+                    ? NSColor.white.withAlphaComponent(0.055)
+                    : NSColor.black.withAlphaComponent(0.045)
+                background.setFill()
+                let blockRect = NSRect(
+                    x: textContainerOrigin.x + 5,
+                    y: rect.minY - 5,
+                    width: max(40, bounds.width - textContainerOrigin.x * 2 - 10),
+                    height: rect.height + 10
+                )
+                NSBezierPath(roundedRect: blockRect, xRadius: 8, yRadius: 8).fill()
+
+            case .quote:
+                NSColor.controlAccentColor.withAlphaComponent(0.72).setFill()
+                NSBezierPath(roundedRect: NSRect(x: textContainerOrigin.x + 2, y: rect.minY, width: 3, height: rect.height), xRadius: 1.5, yRadius: 1.5).fill()
+
+            case .rule:
+                NSColor.separatorColor.setStroke()
+                let line = NSBezierPath()
+                line.lineWidth = 1
+                line.move(to: NSPoint(x: textContainerOrigin.x + 4, y: rect.midY))
+                line.line(to: NSPoint(x: bounds.width - textContainerOrigin.x - 4, y: rect.midY))
+                line.stroke()
+
+            case .tableSource:
+                NSColor.separatorColor.withAlphaComponent(0.65).setStroke()
+                NSBezierPath(roundedRect: rect.insetBy(dx: -7, dy: -5), xRadius: 6, yRadius: 6).stroke()
+
+            case .math:
+                let background = isDark
+                    ? NSColor.white.withAlphaComponent(0.04)
+                    : NSColor.black.withAlphaComponent(0.035)
+                background.setFill()
+                NSBezierPath(roundedRect: rect.insetBy(dx: -8, dy: -6), xRadius: 7, yRadius: 7).fill()
+
+            case .frontMatter:
+                NSColor.secondaryLabelColor.withAlphaComponent(0.32).setStroke()
+                let path = NSBezierPath(roundedRect: rect.insetBy(dx: -8, dy: -5), xRadius: 6, yRadius: 6)
+                path.lineWidth = 1
+                path.stroke()
+            }
         }
     }
 }

@@ -118,17 +118,8 @@ struct DocumentWorkspaceView: View {
     @ViewBuilder
     private var editorContent: some View {
         switch workspace.layout {
-        case .editor:
+        case .live, .source:
             editor
-        case .preview:
-            preview
-        case .split:
-            HSplitView {
-                editor
-                    .frame(minWidth: 205, idealWidth: 420, maxWidth: .infinity)
-                preview
-                    .frame(minWidth: 205, idealWidth: 420, maxWidth: .infinity)
-            }
         }
     }
 
@@ -144,22 +135,11 @@ struct DocumentWorkspaceView: View {
             lineHeight: preferences.lineHeight,
             spellCheck: preferences.spellCheck,
             showLineNumbers: preferences.showLineNumbers,
-            synchronizedScrolling: preferences.synchronizedScrolling && workspace.layout == .split,
+            mode: workspace.layout,
             baseURL: document.directoryURL,
             onMetricsChange: { metrics in
                 if document.cursor != metrics { document.cursor = metrics }
             }
-        )
-        .background(Color(nsColor: .textBackgroundColor))
-    }
-
-    private var preview: some View {
-        MarkdownPreview(
-            documentID: document.id,
-            markdown: document.text,
-            baseURL: document.directoryURL,
-            theme: preferences.theme,
-            synchronizedScrolling: preferences.synchronizedScrolling && workspace.layout == .split
         )
         .background(Color(nsColor: .textBackgroundColor))
     }

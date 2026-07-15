@@ -105,14 +105,11 @@ struct InkstoneCommands: Commands {
 
         CommandGroup(after: .toolbar) {
             Divider()
-            Button("Editor") { workspace.layout = .editor }
+            Button("Live Editor") { workspace.layout = .live }
                 .keyboardShortcut("1", modifiers: [.command, .control])
-            Button("Split View") { workspace.layout = .split }
+            Button("Source Code") { workspace.layout = .source }
                 .keyboardShortcut("2", modifiers: [.command, .control])
-            Button("Reader") { workspace.layout = .preview }
-                .keyboardShortcut("3", modifiers: [.command, .control])
             Divider()
-            Toggle("Synchronized Scrolling", isOn: $preferences.synchronizedScrolling)
             Toggle("Outline", isOn: $workspace.showsOutline)
                 .keyboardShortcut("l", modifiers: [.command, .option])
             Button("Toggle Sidebar") { workspace.toggleSidebar() }

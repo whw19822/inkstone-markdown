@@ -9,7 +9,7 @@ final class WorkspaceModel: ObservableObject {
     @Published var fileTree: [FileNode] = []
     @Published var openDocuments: [MarkdownDocument] = []
     @Published var selectedDocumentID: UUID?
-    @Published var layout: EditorLayout = .split
+    @Published var layout: EditorLayout = .live
     @Published var showsOutline = true
     @Published var columnVisibility: NavigationSplitViewVisibility = .all
     @Published var errorMessage: String?
@@ -44,7 +44,7 @@ final class WorkspaceModel: ObservableObject {
         let document = MarkdownDocument(url: nil, text: "")
         openDocuments.append(document)
         selectedDocumentID = document.id
-        layout = .split
+        layout = .live
     }
 
     func chooseDocument() {
@@ -79,7 +79,7 @@ final class WorkspaceModel: ObservableObject {
 
         openDocument(url)
         if selectedDocument?.url?.standardizedFileURL == url.standardizedFileURL {
-            layout = .preview
+            layout = .live
             columnVisibility = .detailOnly
         }
     }

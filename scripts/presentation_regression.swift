@@ -1,0 +1,48 @@
+import Foundation
+
+struct MarkdownHeading: Identifiable, Equatable {
+    let id: String
+    let level: Int
+    let title: String
+    let sourceRange: NSRange
+}
+
+@main
+enum PresentationRegression {
+    static func main() {
+        let source = """
+        # 中文标题 😀
+
+        这里有 **粗体**、*斜体* 和 [链接](https://example.com)。
+
+        - [x] 已完成
+        - [ ] 待处理
+
+        ![示例](assets/example.png)
+
+        | 名称 | 状态 |
+        | --- | --- |
+        | Inkstone | Ready |
+        """
+        let snapshot = MarkdownPresentationParser.parse(source)
+        let nsSource = source as NSString
+
+        precondition(snapshot.source == source)
+        precondition(snapshot.headings.map(\.title) == ["中文标题 😀"])
+        precondition(nsSource.substring(with: snapshot.headings[0].sourceRange) == "# 中文标题 😀")
+        precondition(snapshot.tasks.count == 2)
+        precondition(nsSource.substring(with: snapshot.tasks[0].stateRange) == "x")
+        precondition(nsSource.substring(with: snapshot.tasks[1].stateRange) == " ")
+        precondition(snapshot.images.first?.source == "assets/example.png")
+        precondition(snapshot.tables.first?.rows.count == 2)
+
+        for span in snapshot.spans {
+            precondition(span.range.location != NSNotFound)
+            precondition(NSMaxRange(span.range) <= nsSource.length)
+            for markerRange in span.markerRanges {
+                precondition(NSMaxRange(markerRange) <= nsSource.length)
+            }
+        }
+        print("Presentation regression passed")
+    }
+}

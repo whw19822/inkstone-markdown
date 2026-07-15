@@ -57,24 +57,21 @@ struct FileNode: Identifiable, Hashable {
 }
 
 enum EditorLayout: String, CaseIterable, Identifiable {
-    case editor
-    case split
-    case preview
+    case live
+    case source
 
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .editor: "Editor"
-        case .split: "Split"
-        case .preview: "Reader"
+        case .live: "Live Editor"
+        case .source: "Source Code"
         }
     }
 
     var symbol: String {
         switch self {
-        case .editor: "square.and.pencil"
-        case .split: "rectangle.split.2x1"
-        case .preview: "book.pages"
+        case .live: "text.page"
+        case .source: "chevron.left.forwardslash.chevron.right"
         }
     }
 }
