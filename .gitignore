@@ -1,7 +1,10 @@
 .DS_Store
-.build/
 .vscode/
-DerivedData/
-build/
-*.xcodeproj/xcuserdata/
-*.xcuserstate
+.worktrees/
+node_modules/
+out/
+dist/
+release/
+*.tsbuildinfo
+electron-builder.yml
+npm-debug.log*
